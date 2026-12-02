@@ -46,7 +46,7 @@ function typeInfo(key) {
 
 function displayLabel(key) {
   const t = PLOT_TYPES[key];
-  return t ? t.label : key;
+  return key === 'BUILDING' ? '楼宇轮廓' : t ? t.label : key;
 }
 
 function layerLabel(layer) {

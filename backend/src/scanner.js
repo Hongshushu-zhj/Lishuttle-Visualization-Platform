@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { isKnown } = require('./plotTypes');
 const { isDirectoryEntry } = require('./fsutil');
+const { wallSegments } = require('./rasterPreview');
 
 // 解析 pred/<任务名>/index.txt。两种格式都支持:
 //   室外:首行 "UTM <zone>",其余每行 "文件名.dem 左 右 下 上 分辨率"
@@ -76,27 +77,27 @@ function splitIndoorName(baseName) {
 
 // 墙线/建筑文件:室内绘图必须叠加。按优先级在结果文件夹与 pred/<任务名> 下查找。
 const WALL_CANDIDATES = ['walls.txt', 'wall.txt', 'building.txt'];
+const WALL_NAME = /(?:floor|wall|building).*\.txt$|^out\.txt$/i;
 function findWallFile(caseDir, predDir) {
-  const dirs = [predDir, caseDir];
-  const byName = (dir, re) => {
-    let names = [];
-    try {
-      names = fs.readdirSync(dir);
-    } catch (e) {
-      return null;
-    }
-    return names.find((n) => re.test(n)) || null;
-  };
+  const dirs = [predDir, caseDir, path.dirname(predDir)];
   for (const dir of dirs) {
-    for (const cand of WALL_CANDIDATES) {
-      if (fs.existsSync(path.join(dir, cand))) return path.join(dir, cand);
+    const names = fs.readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && /\.txt$/i.test(entry.name) && !/^index\.txt$/i.test(entry.name))
+      .map(entry => entry.name).sort();
+    const priority = name => {
+      const preferred = WALL_CANDIDATES.indexOf(name.toLowerCase());
+      return preferred >= 0 ? preferred : WALL_NAME.test(name) ? 3 : 4;
+    };
+    names.sort((a, b) => priority(a) - priority(b));
+    for (const name of names) {
+      const file = path.join(dir, name);
+      try {
+        const segments = wallSegments(file, priority(name) === 4);
+        if (segments.length) return { file, segments };
+      } catch {
+        continue;
+      }
     }
-    const floor = byName(dir, /floor.*\.txt$/i);
-    if (floor) return path.join(dir, floor);
-    const wall = byName(dir, /wall.*\.txt$/i);
-    if (wall) return path.join(dir, wall);
-    const out = byName(dir, /^out\.txt$/i); // 室内仿真常见输出名
-    if (out) return path.join(dir, out);
   }
   return null;
 }
@@ -138,8 +139,24 @@ function scanTask(caseDir, predDir) {
   const { utm, indoor, entries } = parsed;
   const types = {};
 
+  const walls = indoor ? findWallFile(caseDir, predDir) : null;
   if (indoor) {
     scanIndoor(predDir, entries, types);
+    if (walls) {
+      const res = entries.find(entry => entry.res > 0)?.res || 1;
+      let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
+      for (const [x1, y1, x2, y2] of walls.segments) {
+        left = Math.min(left, x1, x2);
+        right = Math.max(right, x1, x2);
+        bottom = Math.min(bottom, y1, y2);
+        top = Math.max(top, y1, y2);
+      }
+      if (left === right) { left -= res / 2; right += res / 2; }
+      if (bottom === top) { bottom -= res / 2; top += res / 2; }
+      const file = path.basename(walls.file);
+      types.BUILDING = { key: 'BUILDING', known: true, file, bounds: { left, right, bottom, top, res },
+        layers: [{ key: 'ground', label: '墙线', file }] };
+    }
   } else {
     scanOutdoor(predDir, entries, types);
   }
@@ -148,7 +165,7 @@ function scanTask(caseDir, predDir) {
     ok: true,
     utm,
     indoor,
-    wallsFile: indoor ? findWallFile(caseDir, predDir) : null,
+    wallsFile: walls?.file || null,
     predDir,
     types,
   };

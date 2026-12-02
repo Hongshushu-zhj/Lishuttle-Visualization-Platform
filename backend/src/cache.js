@@ -25,7 +25,7 @@ function safeSegment(value) {
 
 // 渲染逻辑版本:绘图脚本或默认渲染参数变更时递增,
 // 已缓存的 PNG 会自动判定为过期并重新绘制(无需手动清缓存)。
-const RENDER_VERSION = 4;
+const RENDER_VERSION = 5;
 
 // 变体名追加在文件名里:ground.png / ground@u1a2b3c4d.png / ground@rel-ll.png
 // 变体用于区分"同一张图的不同渲染口径"(统一坐标范围、相对坐标显示等)。
@@ -51,7 +51,8 @@ function resultFileName(sourceId, dataType, layer, variant = '', taskId) {
     : variant.includes('rel-ll') ? '相对坐标-左下角' : '绝对坐标';
   const range = variant.match(/(?:^|_)(u[0-9a-f]+)(?:_|$)/);
   const indoorPolicy = variant.match(/^ip1_([0-9a-f]{16})(?:_|$)/);
-  const name = `${source.name}_${task.name}_${dataType}_${label}_${mode}${range ? `_对比范围-${range[1].slice(1)}` : ''}${indoorPolicy ? `_ip1-${indoorPolicy[1]}` : ''}.png`;
+  const color = variant.match(/(?:^|_)c([\d.e+-]+)to([\d.e+-]+)$/);
+  const name = `${source.name}_${task.name}_${dataType}_${label}_${mode}${range ? `_对比范围-${range[1].slice(1)}` : ''}${indoorPolicy ? `_ip1-${indoorPolicy[1]}` : ''}${color ? `_色标${color[1]}至${color[2]}` : ''}.png`;
   return name.replace(/[<>:"/\\\\|?*\x00-\x1f]/g, '_');
 }
 
@@ -111,8 +112,9 @@ function isCached(sourceId, dataType, layer, demFile, variant = '', taskId) {
 }
 
 function inputSignature(figure) {
-  const stat = fs.statSync(figure.demFile, { bigint: true });
-  return JSON.stringify([figure.demFile, String(stat.size), String(stat.mtimeNs), String(stat.ctimeNs), dependencySignature(figure.sourceId, figure.taskId)]);
+  const inputFile = figure.inputFile || figure.demFile;
+  const stat = fs.statSync(inputFile, { bigint: true });
+  return JSON.stringify([inputFile, String(stat.size), String(stat.mtimeNs), String(stat.ctimeNs), dependencySignature(figure.sourceId, figure.taskId)]);
 }
 function assertInputs(figure) { if (figure.inputSignature && figure.inputSignature !== inputSignature(figure)) throw Object.assign(new Error('绘图期间源文件发生变化，请重新绘图'), { code: 'INPUT_CHANGED' }); }
 function markCached(sourceId, dataType, layer, demFile, variant = '', axes = null, taskId, figure) {

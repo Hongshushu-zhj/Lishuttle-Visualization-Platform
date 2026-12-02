@@ -58,7 +58,7 @@ function createJobQueue({ config, JOBS_DIR, runMatlabJob, cache, supervisor, job
       result = await runMatlabJob(job, pending,
         index => {
           const f = pending[index]; if (!f || f.status !== 'pending') throw problem('图片回报无效', 'JOB_FIGURE_INVALID');
-          try { cache.markCached(f.sourceId, f.dataType, f.layer, f.demFile, f.variant, f.axes || null, f.taskId, f); f.status = 'done'; }
+          try { cache.markCached(f.sourceId, f.dataType, f.layer, f.inputFile || f.demFile, f.variant, f.axes || null, f.taskId, f); f.status = 'done'; }
           catch (error) { f.status = 'failed'; f.error = '结果缓存发布失败：' + error.message; }
           persist(job);
         },

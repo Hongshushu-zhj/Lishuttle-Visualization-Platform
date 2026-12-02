@@ -98,7 +98,7 @@ function createServer({ paths, settingsStore, initialSettings, devOrigin, shutdo
     const state = environment.getState();
     if (state.status !== 'passed') throw Object.assign(new Error('请先在应用设置中完成 MATLAB 检测，再开始绘图'), { status: 409, code: 'MATLAB_NOT_READY' });
   }
-  app.use('/api', createRoutes({ ...runtime, sourcesStore, jobQueue: jobs, cache, exporter, ...analysis, ...folders, ensurePlotReady }));
+  app.use('/api', createRoutes({ ...runtime, sourcesStore, jobQueue: jobs, cache, exporter, ...analysis, ...folders, ensurePlotReady, settingsStore }));
   app.use(express.static(paths.frontendDir));
   app.get('*', (req, res) => {
     if (req.path.startsWith('/api')) return res.status(404).json({ error: '接口不存在' });

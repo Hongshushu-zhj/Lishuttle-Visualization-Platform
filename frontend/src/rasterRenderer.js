@@ -17,12 +17,17 @@ export function jet(t, reverse = true) {
   return [channel(3), channel(2), channel(1)];
 }
 
+function colorPalette(preview) {
+  return preview.palette || Array.from({ length: 256 }, (_, i) => jet(i / 255, !preview.categorical));
+}
+
 export function createRasterPainter(preview, useGpu = true) {
   const values = decodeRaster(preview);
+  const palette = colorPalette(preview);
   const canvas = document.createElement('canvas');
   canvas.width = preview.width; canvas.height = preview.height;
   let gl = useGpu ? canvas.getContext('webgl2', { preserveDrawingBuffer: true, alpha: true, premultipliedAlpha: false }) : null;
-  let program, texture, buffer;
+  let program, texture, paletteTexture, buffer;
   if (gl) {
     try {
       function shader(type, source) {
@@ -35,11 +40,11 @@ export function createRasterPainter(preview, useGpu = true) {
         in vec2 position; out vec2 uv;
         void main(){ uv=vec2((position.x+1.0)/2.0,(1.0-position.y)/2.0);gl_Position=vec4(position,0,1); }`);
       const fragment = shader(gl.FRAGMENT_SHADER, `#version 300 es
-        precision highp float; uniform sampler2D raster; uniform vec2 limits; uniform bool reverseColor;
+        precision highp float; uniform sampler2D raster; uniform vec2 limits; uniform sampler2D palette;
         in vec2 uv; out vec4 color;
         void main(){float value=texture(raster,uv).r;if(value < -1e19){color=vec4(0);return;}
-        float t=clamp((value-limits.x)/(limits.y-limits.x),0.0,1.0);if(reverseColor)t=1.0-t;
-        vec3 rgb=clamp(vec3(1.5)-abs(4.0*t-vec3(3,2,1)),0.0,1.0);color=vec4(rgb,1);}`);
+        float t=clamp((value-limits.x)/(limits.y-limits.x),0.0,1.0);
+        int index=min(255,int(t*256.0));color=vec4(texelFetch(palette,ivec2(index,0),0).rgb,1);}`);
       gl.attachShader(program, vertex); gl.attachShader(program, fragment); gl.linkProgram(program);
       gl.deleteShader(vertex); gl.deleteShader(fragment);
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
@@ -53,7 +58,13 @@ export function createRasterPainter(preview, useGpu = true) {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, preview.width, preview.height, 0, gl.RED, gl.FLOAT, values);
       gl.uniform1i(gl.getUniformLocation(program, 'raster'), 0);
-      gl.uniform1i(gl.getUniformLocation(program, 'reverseColor'), !preview.categorical);
+      paletteTexture = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, paletteTexture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, 256, 1, 0, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array(palette.flat()));
+      gl.uniform1i(gl.getUniformLocation(program, 'palette'), 1);
+      gl.activeTexture(gl.TEXTURE0);
     } catch {
       gl.getExtension('WEBGL_lose_context')?.loseContext(); gl = null;
     }
@@ -71,18 +82,17 @@ export function createRasterPainter(preview, useGpu = true) {
       }
       if (!fallback) throw new Error('图形上下文已失效,请关闭预览后重新打开');
       const ctx = fallback.getContext('2d'); const image = ctx.createImageData(preview.width, preview.height);
-      const palette = Array.from({ length: 1024 }, (_, i) => jet(i / 1023, !preview.categorical));
       for (let i = 0; i < values.length; i++) {
         if (values[i] < -1e19) continue;
         const t = Math.max(0, Math.min(1, (values[i] - range[0]) / (range[1] - range[0])));
-        const color = palette[Math.round(t * 1023)], offset = i * 4;
+        const color = palette[Math.min(255, Math.floor(t * 256))], offset = i * 4;
         image.data[offset] = color[0]; image.data[offset + 1] = color[1];
         image.data[offset + 2] = color[2]; image.data[offset + 3] = 255;
       }
       ctx.putImageData(image, 0, 0); return fallback;
     },
     dispose() {
-      if (gl) { gl.deleteTexture(texture); gl.deleteBuffer(buffer); gl.deleteProgram(program); gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+      if (gl) { gl.deleteTexture(texture); gl.deleteTexture(paletteTexture); gl.deleteBuffer(buffer); gl.deleteProgram(program); gl.getExtension('WEBGL_lose_context')?.loseContext(); }
     },
   };
 }
@@ -96,24 +106,25 @@ export function rasterExtent(preview) {
 }
 
 export function drawPreview(canvas, painter, preview, figure, range) {
-  const e = rasterExtent(preview);
+  const e = preview.geometryOnly ? null : rasterExtent(preview);
   const ctx = canvas.getContext('2d');
   const W = canvas.width, H = canvas.height;
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
   const b = preview.bounds;
   const [left, right] = figure.xlim || [b.left, b.right];
   const [bottom, top] = figure.ylim || [b.bottom, b.top];
-  const scale = Math.min((W - 250) / (right - left), (H - 190) / (top - bottom));
+  const plotWidth = W - (preview.geometryOnly ? 170 : 250);
+  const scale = Math.min(plotWidth / (right - left), (H - 190) / (top - bottom));
   const width = (right - left) * scale, height = (top - bottom) * scale;
-  const x0 = 100 + ((W - 250) - width) / 2, y0 = 90 + ((H - 190) - height) / 2;
+  const x0 = 100 + (plotWidth - width) / 2, y0 = 90 + ((H - 190) - height) / 2;
   const x = (v) => x0 + (v - left) * scale, y = (v) => y0 + (top - v) * scale;
   ctx.font = 'bold 19px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#20252d';
-  ctx.fillText(`${figure.sourceName} · 任务 ${figure.taskName} · ${figure.dataType} · ${figure.layerLabel}`, W / 2, 30, W - 24);
+  ctx.fillText(`${figure.sourceName} · 任务 ${figure.taskName} · ${figure.dataTypeLabel || figure.dataType} · ${figure.layerLabel}`, W / 2, 30, W - 24);
   ctx.font = '14px "Microsoft YaHei", sans-serif';
-  ctx.fillText(`交互预览 · 色标 ${range[0]} ～ ${range[1]} ${preview.unit}${preview.sampled ? ' · 已采样' : ''}`, W / 2, 56);
+  if (e) ctx.fillText(`交互预览 · 色标 ${range[0]} ～ ${range[1]} ${preview.unit}${preview.sampled ? ' · 已采样' : ''}`, W / 2, 56);
   ctx.save(); ctx.beginPath(); ctx.rect(x0, y0, width, height); ctx.clip();
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(painter.paint(range), x(e.left), y(e.top), (e.right - e.left) * scale, (e.top - e.bottom) * scale);
+  if (e) ctx.drawImage(painter.paint(range), x(e.left), y(e.top), (e.right - e.left) * scale, (e.top - e.bottom) * scale);
   ctx.lineWidth = 1.2; ctx.strokeStyle = '#333';
   for (const wall of preview.overlays.walls) {
     ctx.beginPath(); ctx.moveTo(x(wall[0]), y(wall[1])); ctx.lineTo(x(wall[2]), y(wall[3])); ctx.stroke();
@@ -144,9 +155,11 @@ export function drawPreview(canvas, painter, preview, figure, range) {
   ctx.textAlign = 'center'; ctx.fillText('X (m)', x0 + width / 2, y0 + height + 47);
   ctx.save(); ctx.translate(24, y0 + height / 2); ctx.rotate(-Math.PI / 2); ctx.fillText('Y (m)', 0, 0); ctx.restore();
   if (mode !== 'abs') ctx.fillText(`相对坐标原点 (${fmt(origin[0])}, ${fmt(origin[1])}) m`, W / 2, H - 14);
+  if (!e) return;
+  const palette = colorPalette(preview);
   const barX = x0 + width + 28, barY = y0, barH = height;
   for (let i = 0; i < 256; i++) {
-    ctx.fillStyle = `rgb(${jet(1 - i / 255, !preview.categorical).join(',')})`;
+    ctx.fillStyle = `rgb(${palette[255 - i].join(',')})`;
     ctx.fillRect(barX, barY + i * barH / 256, 20, barH / 256 + 1);
   }
   ctx.strokeStyle = '#555'; ctx.strokeRect(barX, barY, 20, barH);

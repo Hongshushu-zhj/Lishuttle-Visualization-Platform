@@ -4,6 +4,7 @@ const path = require('path');
 const { scanSource } = require('./scanner');
 const { rasterPreview } = require('./rasterPreview');
 const { resolveRaster } = require('./rasterData');
+const { defaultColorRange, validColorRange } = require('./plotColors');
 const crypto = require('crypto');
 const { listDrives, listDir } = require('./fsBrowse');
 const { GROUND_LAYER, typeInfo, displayLabel, layerLabel } = require('./plotTypes');
@@ -11,7 +12,7 @@ const { normalizeCoordMode, unionRange, variantFor, indoorViewOptions } = requir
 const { prepareOutput, publishPng, validatePng, acquireOutputLock } = require('./outputPaths');
 const { atomicWriteJson } = require('./jsonStore');
 
-function createRoutes({ config, EXPORT_DIR, sourcesStore, jobQueue, cache, exporter, analyzeRequest, openResultsFolder, openOutputFolder, ensurePlotReady }) {
+function createRoutes({ config, EXPORT_DIR, sourcesStore, jobQueue, cache, exporter, analyzeRequest, openResultsFolder, openOutputFolder, ensurePlotReady, settingsStore }) {
 const router = express.Router();
 
 function httpErr(status, message) {
@@ -24,14 +25,20 @@ function httpErr(status, message) {
 // 生成 figure 对象:{ key, sourceId, sourceName, dataType, layer, preddir, demFile, pngFile, url, status }
 function buildFigures(requests) {
   const figures = [];
+  const seen = new Set();
+  const scannedSources = new Set();
+  const preferences = settingsStore?.getPreferences().colorRanges;
   for (const req of requests || []) {
     const source = sourcesStore.get(req.sourceId);
     if (!source) throw httpErr(400, `数据源不存在: ${req.sourceId}`);
     if (!fs.existsSync(source.path)) throw httpErr(400, `数据源目录已不存在(离线): ${source.path}`);
     // 绘图前重新扫描,确保 index、楼层范围与墙线选择使用当前文件。
-    const scan = scanSource(source.path);
-    if (!scan.ok) throw httpErr(400, scan.error);
-    sourcesStore.updateScan(source.id, scan);
+    if (!scannedSources.has(source.id)) {
+      const scan = scanSource(source.path);
+      if (!scan.ok) throw httpErr(400, scan.error);
+      sourcesStore.updateScan(source.id, scan);
+      scannedSources.add(source.id);
+    }
     let task;
     try { task = sourcesStore.task(source.id, req.taskId); }
     catch (e) { throw httpErr(400, e.message); }
@@ -45,10 +52,19 @@ function buildFigures(requests) {
     for (const layer of layers) {
       const layerInfo = type.layers.find((l) => l.key === layer);
       if (!layerInfo) continue; // 该源没有这一层,跳过
-      const { demFile } = resolveRaster(task, type, layerInfo);
-      if (!fs.existsSync(demFile)) continue;
+      const building = req.dataType === 'BUILDING';
+      const demFile = building ? null : resolveRaster(task, type, layerInfo).demFile;
+      const inputFile = building ? task.wallsFile : demFile;
+      const key = `${source.id}|${task.id}|${req.dataType}|${layer}`;
+      if (!inputFile || !fs.existsSync(inputFile) || seen.has(key)) continue;
+      const defaultRange = defaultColorRange(req.dataType, task.indoor);
+      const override = req.colorRanges && Object.hasOwn(req.colorRanges, layer) ? req.colorRanges[layer] : undefined;
+      if (override !== undefined && (!defaultRange || !validColorRange(override))) throw httpErr(400, '色标上下限不合法');
+      const preference = preferences?.[req.dataType];
+      const colorRange = override ?? (defaultRange && preference?.enabled && validColorRange(preference.range) ? preference.range : defaultRange);
+      seen.add(key);
       figures.push({
-        key: `${source.id}|${task.id}|${req.dataType}|${layer}`,
+        key,
         taskId: task.id,
         taskName: task.name,
         sourceId: source.id,
@@ -57,7 +73,7 @@ function buildFigures(requests) {
         layer,
         layerLabel: layerInfo.label,
         preddir: task.predDir,
-        demFile,
+        demFile, inputFile, colorRange,
         indoor: !!task.indoor,
         wallsFile: task.wallsFile || null,
         bounds: layerInfo.bounds || type.bounds,
@@ -76,11 +92,13 @@ function buildFigures(requests) {
 //      因此按坐标系分组,各组内部统一
 //   2) 坐标显示方式:绝对坐标 / 相对坐标
 // 结果写入每张图的 xlim/ylim/coordMode/pngFile/url,variant 用于区分不同渲染口径的缓存
-function applyRenderOptions(figures, coordMode) {
+function applyRenderOptions(figures, coordMode, independentTypes = false) {
   const mode = normalizeCoordMode(coordMode);
   const groups = new Map();
   for (const f of figures) {
-    const key = f.indoor ? 'indoor' : 'outdoor';
+    const key = f.dataType === 'BUILDING' || independentTypes
+      ? JSON.stringify([f.sourceId, f.taskId, f.dataType])
+      : f.indoor ? 'indoor' : 'outdoor';
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(f);
   }
@@ -95,7 +113,10 @@ function applyRenderOptions(figures, coordMode) {
         f.xlim = [unified.left, unified.right];
         f.ylim = [unified.bottom, unified.top];
       }
-      f.variant = variantFor(f, unified, mode);
+      const defaultRange = defaultColorRange(f.dataType, f.indoor);
+      const colorVariant = f.colorRange && !f.colorRange.every((value, i) => value === defaultRange[i])
+        ? `c${f.colorRange[0]}to${f.colorRange[1]}` : '';
+      f.variant = [variantFor(f, unified, mode), colorVariant].filter(Boolean).join('_');
       f.pngFile = cache.pngPath(f.sourceId, f.dataType, f.layer, f.variant, f.taskId);
       f.output = cache.outputFor(f.sourceId, f.dataType, f.layer, f.variant, f.taskId);
       f.inputSignature = cache.inputSignature(f);
@@ -115,6 +136,7 @@ function pubFigure(f, jobId) {
     taskName: f.taskName,
     dataType: f.dataType,
     dataTypeLabel: displayLabel(f.dataType),
+    colorRange: f.colorRange || null,
     layer: f.layer,
     layerLabel: f.layerLabel || layerLabel(f.layer),
     url: jobId ? f.url + `${f.url.includes('?') ? '&' : '?'}jobId=${encodeURIComponent(jobId)}` : f.url,
@@ -241,9 +263,9 @@ router.post('/analysis', async (req, res) => {
 router.post('/plot', async (req, res) => {
   try {
     const coordMode = (req.body.options && req.body.options.coordMode) || 'abs';
-    const figures = applyRenderOptions(buildFigures(req.body.requests), coordMode);
+    const figures = applyRenderOptions(buildFigures(req.body.requests), coordMode, req.body.options?.independentTypes === true);
     for (const f of figures) {
-      f.status = cache.isCached(f.sourceId, f.dataType, f.layer, f.demFile, f.variant, f.taskId)
+      f.status = cache.isCached(f.sourceId, f.dataType, f.layer, f.inputFile, f.variant, f.taskId)
         ? 'cached'
         : 'pending';
     }
@@ -295,7 +317,7 @@ router.post('/jobs/:id/retry', async (req, res, next) => {
     const available = buildFigures(requests);
     const figures = available.map(f => {
       const old = retry.find(entry => entry.key === f.key);
-      for (const key of ['coordMode', 'xlim', 'ylim', 'variant', 'coordBounds', 'renderPolicy']) if (old?.[key] !== undefined) f[key] = old[key];
+      for (const key of ['coordMode', 'xlim', 'ylim', 'variant', 'coordBounds', 'renderPolicy', 'colorRange']) if (old?.[key] !== undefined) f[key] = old[key];
       f.pngFile = cache.pngPath(f.sourceId, f.dataType, f.layer, f.variant, f.taskId);
       f.output = cache.outputFor(f.sourceId, f.dataType, f.layer, f.variant, f.taskId);
       f.inputSignature = cache.inputSignature(f);
@@ -330,7 +352,7 @@ router.post('/preview', (req, res) => {
 router.post('/preview/save', (req, res) => {
   try {
     const { sourceId, taskId, dataType, layer, range, png } = req.body;
-    if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isFinite) || range[0] >= range[1]) {
+    if (dataType !== 'BUILDING' && !validColorRange(range)) {
       throw httpErr(400, '色标上下限不合法');
     }
     const figure = buildFigures([{ sourceId, taskId, dataType, layers: [layer] }]).find((f) => f.layer === layer);
@@ -344,7 +366,8 @@ router.post('/preview/save', (req, res) => {
     const coordVariant = mode === 'abs' ? '' : mode;
     const base = cache.resultFileName(sourceId, dataType, layer, coordVariant, figure.taskId).slice(0, -4);
     const stamp = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 10);
-    const name = `${base}_交互预览_色标${range[0]}至${range[1]}_${stamp}.png`;
+    const suffix = dataType === 'BUILDING' ? '' : `_色标${range[0]}至${range[1]}`;
+    const name = `${base}_交互预览${suffix}_${stamp}.png`;
     validatePng(bytes);
     const output = cache.outputFor(sourceId, dataType, layer, coordVariant, figure.taskId);
     output.file = path.join(output.directory, name); prepareOutput(output); const file = output.file;
@@ -358,6 +381,18 @@ router.post('/preview/save', (req, res) => {
   } catch (e) {
     res.status(e.status || 500).json({ error: e.message });
   }
+});
+
+router.get('/sources/:id/building-file', (req, res, next) => {
+  try {
+    const source = sourcesStore.get(req.params.id);
+    if (!source) throw httpErr(404, '数据源不存在');
+    const registered = sourcesStore.task(source.id, req.query.taskId);
+    const current = scanSource(source.path);
+    const task = current.tasks?.[registered.id];
+    if (!task?.indoor || !task.wallsFile) throw httpErr(404, '当前任务没有楼宇文件');
+    res.download(task.wallsFile);
+  } catch (error) { next(error); }
 });
 
 // ---------- 图片 ----------
@@ -397,9 +432,9 @@ router.post('/export', async (req, res) => {
   try {
     // 必须与 /plot 使用同一套渲染选项(否则会指向不同口径的缓存文件)
     const coordMode = (req.body.options && req.body.options.coordMode) || 'abs';
-    const figures = applyRenderOptions(buildFigures(req.body.requests), coordMode);
+    const figures = applyRenderOptions(buildFigures(req.body.requests), coordMode, req.body.options?.independentTypes === true);
     const available = figures.filter((f) =>
-      cache.isCached(f.sourceId, f.dataType, f.layer, f.demFile, f.variant, f.taskId)
+      cache.isCached(f.sourceId, f.dataType, f.layer, f.inputFile, f.variant, f.taskId)
     );
     if (available.length === 0) return res.status(400).json({ error: '没有已生成的图片,请先绘图' });
     const { zipId, zipFile, done } = exporter.createZip(

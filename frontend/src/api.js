@@ -45,6 +45,8 @@ export const refreshSource = (id) => req(`/sources/${id}/refresh`, { method: 'PO
 export const openResultsFolder = (id, dataType = '', taskId) =>
   req(`/sources/${id}/open-results`, { method: 'POST', body: JSON.stringify({ dataType, taskId }) });
 
+export const buildingFileUrl = (id, taskId) => `/api/sources/${encodeURIComponent(id)}/building-file?taskId=${encodeURIComponent(taskId)}`;
+
 export const listDrives = () => req('/fs/drives');
 export const listDir = (path) => req(`/fs/list?path=${encodeURIComponent(path)}`);
 export const listMatlabFiles = path => req(`/fs/files?path=${encodeURIComponent(path)}&type=matlab`);
