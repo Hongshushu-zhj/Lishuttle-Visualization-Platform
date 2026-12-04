@@ -23,14 +23,17 @@
           <el-button
             type="primary"
             :icon="MagicStick"
-            :loading="plotting"
-            :disabled="source.offline || !canPlot"
-            @click="startPlot"
+            :loading="plotting && !plottingAll"
+            :disabled="source.offline || plotting || !requests.length"
+            @click="startPlot(false)"
           >
-            {{ plotting ? '绘图进行中…' : '开始绘图' }}
+            开始绘图
           </el-button>
-          <el-button :icon="Download" :disabled="cachedCount === 0" @click="exportAll">
-            导出全部 ({{ cachedCount }})
+          <el-button :icon="MagicStick" :loading="plottingAll" :disabled="source.offline || plotting || !allRequests.length" @click="startPlot(true)">
+            绘制全部
+          </el-button>
+          <el-button :icon="Download" :loading="exporting" :disabled="source.offline || plotting || !allRequests.length" @click="exportAll">
+            导出任务图片
           </el-button>
         </div>
       </div>
@@ -101,7 +104,7 @@
       <el-empty
         v-else
         :image-size="90"
-        :description="canPlot ? '点击「开始绘图」生成图片' : '请选择要绘制的楼层、高度层或楼宇轮廓'"
+        :description="requests.length ? '点击「开始绘图」生成图片' : '请选择要绘制的项目，或点击「绘制全部」'"
       />
     </template>
   </el-card>
@@ -149,6 +152,8 @@ const drawingRanges = ref({});
 const figures = ref([]);
 const version = ref(0);
 const plotting = ref(false);
+const plottingAll = ref(false);
+const exporting = ref(false);
 const openingFolder = ref(false);
 const justFinished = ref(false);
 const jobError = ref('');
@@ -162,20 +167,20 @@ let cacheRequest = 0;
 let retryBase = [];
 function mergeRetry(figures) { const byKey = new Map(figures.map(f => [f.key, f])); return [...retryBase.map(f => byKey.get(f.key) || f), ...figures.filter(f => !retryBase.some(old => old.key === f.key))]; }
 
-const requests = computed(() => {
-  const entries = rasterTypes.value.map(({ key }) => ({
-    dataType: key,
-    layers: selectedLayers.value[key] || [],
-    colorRanges: drawingRanges.value[key],
-  }));
-  if (building.value && includeBuilding.value) entries.push({ dataType: 'BUILDING', layers: ['ground'] });
-  return entries.filter(entry => entry.layers.length).map(entry => ({
-    ...entry, sourceId: props.source.id, taskId: props.source.taskId,
-  }));
-});
+const allRequests = computed(() => knownTypes.value.map(type => ({
+  sourceId: props.source.id,
+  taskId: props.source.taskId,
+  dataType: type.key,
+  layers: type.layers.map(layer => layer.key),
+  colorRanges: drawingRanges.value[type.key],
+})).filter(entry => entry.layers.length));
+const requests = computed(() => allRequests.value.map(entry => ({
+  ...entry,
+  layers: entry.dataType === 'BUILDING'
+    ? (includeBuilding.value ? entry.layers : [])
+    : selectedLayers.value[entry.dataType] || [],
+})).filter(entry => entry.layers.length));
 const activeRanges = computed(() => rasterTypes.value.map(type => activeColorRange(type.key)));
-const canPlot = computed(() => requests.value.length > 0);
-const cachedCount = computed(() => figures.value.filter((f) => ['cached', 'done'].includes(f.status)).length);
 const percent = computed(() => {
   const { done, total } = progress.value;
   if (!total) return justFinished.value ? 100 : 0;
@@ -219,7 +224,7 @@ function setDrawRange(figure, range) {
 async function loadCached() {
   if (plotting.value) return;
   const request = ++cacheRequest;
-  if (!canPlot.value || props.source.offline) {
+  if (!requests.value.length || props.source.offline) {
     figures.value = [];
     return;
   }
@@ -235,23 +240,29 @@ async function loadCached() {
   }
 }
 
-async function startPlot() {
-  if (!ensurePlotReady()) return;
+async function startPlot(all) {
+  const batch = all ? allRequests.value : requests.value;
+  if (plotting.value || !batch.length || !ensurePlotReady()) return;
+  plotting.value = true;
+  plottingAll.value = all;
+  if (all) {
+    for (const type of rasterTypes.value) selectAllLayers(type);
+    includeBuilding.value = true;
+  }
   currentJob.value = null;
   retryBase = [];
   jobError.value = '';
   justFinished.value = false;
-  plotting.value = true;
   cacheRequest++;
   startedAt.value = Date.now();
   elapsed.value = 0;
-  progress.value = { done: 0, total: requests.value.reduce((total, entry) => total + entry.layers.length, 0), status: 'running' };
+  progress.value = { done: 0, total: batch.reduce((total, entry) => total + entry.layers.length, 0), status: 'running' };
   elapsedTimer = setInterval(() => {
     elapsed.value = Math.round((Date.now() - startedAt.value) / 1000);
   }, 1000);
   try {
     const r = await api.plot(
-      requests.value,
+      batch,
       false,
       { coordMode: props.coordMode, independentTypes: true }
     );
@@ -267,6 +278,8 @@ async function startPlot() {
     jobError.value = e.message;
     plotting.value = false;
     clearTimers();
+  } finally {
+    plottingAll.value = false;
   }
 }
 
@@ -319,19 +332,22 @@ function clearTimers() {
 }
 
 async function exportAll() {
+  exporting.value = true;
   try {
     const r = await api.exportZip(
-      requests.value,
+      allRequests.value,
       { coordMode: props.coordMode, independentTypes: true }
     );
     if (r.count < r.requested) {
-      ElMessage.warning(`已准备 ${r.count} 张，已发起 ZIP 下载（还有 ${r.requested - r.count} 张未绘图）`);
+      ElMessage.warning(`已准备 ${r.count} 张，已发起 ZIP 下载（${r.requested - r.count} 张暂无可导出的结果）`);
     } else {
       ElMessage.info(`已准备 ${r.count} 张图片，已发起 ZIP 下载，请查看浏览器下载记录`);
     }
     triggerDownload(r.url);
   } catch (e) {
-    ElMessageBox.alert(e.message, '导出失败', { type: 'error' });
+    ElMessageBox.alert(e.message, '导出任务图片', { type: 'info' });
+  } finally {
+    exporting.value = false;
   }
 }
 

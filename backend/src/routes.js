@@ -77,6 +77,7 @@ function buildFigures(requests) {
         indoor: !!task.indoor,
         wallsFile: task.wallsFile || null,
         bounds: layerInfo.bounds || type.bounds,
+        typeBounds: type.layers.map(l => l.bounds || type.bounds),
         pngFile: cache.pngPath(source.id, req.dataType, layer, '', task.id),
         url: `/api/images/${source.id}/${req.dataType}/${layer === GROUND_LAYER ? 'ground' : layer}.png`,
         status: 'pending',
@@ -103,9 +104,12 @@ function applyRenderOptions(figures, coordMode, independentTypes = false) {
     groups.get(key).push(f);
   }
   for (const group of groups.values()) {
-    const unified = unionRange(group);
-    const indoorView = group[0].indoor ? indoorViewOptions(group) : null;
+    // 同一任务中，单独绘制部分层与绘制全部使用同一数据类型的坐标范围。
+    const scope = independentTypes ? group[0].typeBounds.map(bounds => ({ bounds })) : group;
+    const unified = unionRange(scope);
+    const indoorView = group[0].indoor ? indoorViewOptions(scope) : null;
     for (const f of group) {
+      delete f.typeBounds;
       f.coordMode = mode;
       if (indoorView) {
         Object.assign(f, indoorView);
