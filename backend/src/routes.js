@@ -140,6 +140,7 @@ function pubFigure(f, jobId) {
     taskName: f.taskName,
     dataType: f.dataType,
     dataTypeLabel: displayLabel(f.dataType),
+    indoor: !!f.indoor,
     colorRange: f.colorRange || null,
     layer: f.layer,
     layerLabel: f.layerLabel || layerLabel(f.layer),
@@ -346,7 +347,7 @@ router.post('/preview', (req, res) => {
       dataType: req.body.dataType, layers: [req.body.layer] }]);
     const figure = figures.find((f) => f.layer === req.body.layer);
     if (!figure) return res.status(404).json({ error: '没有对应层的数据' });
-    res.json(rasterPreview(figure));
+    res.json(rasterPreview(figure, { fullCoverage: req.body.fullCoverage === true }));
   } catch (e) {
     res.status(e.status || 400).json({ error: `交互预览加载失败: ${e.message}` });
   }

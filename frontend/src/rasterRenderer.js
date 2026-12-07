@@ -97,6 +97,92 @@ export function createRasterPainter(preview, useGpu = true) {
   };
 }
 
+export function readDasBounds(text, layer) {
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const numbers = line => line.split(/[\s,]+/).map(Number);
+  const floorNumber = /^F(-?\d+)$/.exec(layer);
+  let i = 0, floorCount = 0;
+  while (i < lines.length) {
+    let floor = ++floorCount;
+    for (let header; (header = /^(FloorID|Altitude)\s*[:：]\s*(-?[\d.]+)$/i.exec(lines[i])); i++) {
+      if (header[1].toLowerCase() === 'floorid') floor = Number(header[2]);
+    }
+    const counts = numbers(lines[i++] || '').slice(0, 4);
+    const count = counts.reduce((sum, value) => sum + value, 0);
+    if (counts.length !== 4 || counts.some(value => !Number.isInteger(value) || value < 0) || i + count > lines.length) {
+      throw new Error('无法识别 DAS 楼层和构件记录');
+    }
+    const end = i + count;
+    if (floorNumber && floor !== Number(floorNumber[1])) { i = end; continue; }
+    let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
+    for (; i < end; i++) {
+      const row = numbers(lines[i]).slice(0, 14);
+      if (row.length !== 14 || !row.every(Number.isFinite)) continue;
+      const [x0, y0, z0, x1, y1, z1] = row;
+      const dx = x1 - x0, dy = y1 - y0;
+      const length = Math.hypot(dx, dy);
+      const half = (Math.abs(row[12]) || 0.1) / 2;
+      // 查看器沿底边的法向加上半个板厚，再计算包围范围。
+      const normalExists = length * Math.abs(Math.max(row[8], row[11]) - z0) >= 1e-9;
+      const padX = normalExists ? Math.abs(dy / length) * half : half;
+      const padY = normalExists ? Math.abs(dx / length) * half : 0;
+      left = Math.min(left, Math.min(x0, x1) - padX); right = Math.max(right, Math.max(x0, x1) + padX);
+      bottom = Math.min(bottom, Math.min(y0, y1) - padY); top = Math.max(top, Math.max(y0, y1) + padY);
+    }
+    if (!(left < right && bottom < top)) throw new Error('DAS 平面范围无效');
+    return { left, right, bottom, top };
+  }
+  throw new Error('请选择与覆盖图对应的楼层 DAS 文件');
+}
+
+export function renderDasCoverage(raster, preview, bounds) {
+  const width = bounds.right - bounds.left;
+  const height = bounds.top - bounds.bottom;
+  const { res } = preview.bounds;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.ceil(width / res - 1e-9));
+  canvas.height = Math.max(1, Math.ceil(height / res - 1e-9));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法创建 DAS 覆盖层画布');
+  const e = rasterExtent(preview);
+  if (e.left >= bounds.right || e.right <= bounds.left || e.bottom >= bounds.top || e.top <= bounds.bottom) {
+    throw new Error('DAS 与覆盖图的坐标范围没有重叠');
+  }
+  const scaleX = canvas.width / width, scaleY = canvas.height / height;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(raster, (e.left - bounds.left) * scaleX, (bounds.top - e.top) * scaleY,
+    (e.right - e.left) * scaleX, (e.top - e.bottom) * scaleY);
+  return canvas;
+}
+
+export function downloadCoverageFile(file) {
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = file.name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadCoveragePng(figure, preview, range, dasBounds) {
+  const bounds = dasBounds || preview.bounds;
+  const painter = createRasterPainter(preview, false);
+  try {
+    const canvas = renderDasCoverage(painter.paint(range), preview, bounds);
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob(result => result ? resolve(result) : reject(new Error('无法生成覆盖层 PNG')), 'image/png');
+    });
+    const name = `${figure.sourceName}_${figure.taskName}_${figure.dataTypeLabel}_${figure.layerLabel}_${dasBounds ? 'DAS覆盖层' : '覆盖层'}.png`
+      .replace(/[\s<>:"/\\|?*]/g, '_');
+    const { left, right, bottom, top } = bounds;
+    const index = new File([`${name} ${left} ${right} ${bottom} ${top} ${preview.bounds.res}\n`], 'index.txt', { type: 'text/plain' });
+    downloadCoverageFile(new File([blob], name, { type: 'image/png' }));
+    return index;
+  } finally {
+    painter.dispose();
+  }
+}
+
 export function rasterExtent(preview) {
   const extent = preview.extent;
   if (!extent || ![extent.left, extent.right, extent.bottom, extent.top].every(Number.isFinite) || extent.right <= extent.left || extent.top <= extent.bottom) {

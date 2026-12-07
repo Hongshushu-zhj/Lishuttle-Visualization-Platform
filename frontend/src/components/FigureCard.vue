@@ -15,6 +15,8 @@
           <el-tooltip content="放大查看" placement="top">
             <el-button link :icon="ZoomIn" @click="previewVisible = true" />
           </el-tooltip>
+          <el-button v-if="fig.indoor && !building" link type="primary" :loading="exportingCoverage" @click="exportCoverage">下载覆盖层 PNG</el-button>
+          <el-button v-if="coverageIndex" link type="primary" @click="downloadCoverageFile(coverageIndex)">下载 index.txt</el-button>
           <el-tooltip content="下载此图" placement="top">
             <el-button link :icon="Download" @click="download" />
           </el-tooltip>
@@ -56,7 +58,8 @@
 import { computed, ref, onMounted, onUnmounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import { ZoomIn, Download } from '@element-plus/icons-vue';
-import { imageUrl } from '../api';
+import { imageUrl, loadRasterPreview } from '../api';
+import { downloadCoverageFile, downloadCoveragePng } from '../rasterRenderer';
 import InteractiveFigure from './InteractiveFigure.vue';
 import { activeColorRange } from '../colorRanges';
 
@@ -80,9 +83,24 @@ onMounted(() => {
 onUnmounted(() => observer?.disconnect());
 const previewVisible = ref(false);
 const interactiveVisible = ref(false);
+const exportingCoverage = ref(false);
+const coverageIndex = ref(null);
 
 const hasImage = computed(() => ['cached', 'done'].includes(props.fig.status) && !!props.fig.url);
 const displayUrl = computed(() => imageUrl(props.fig, false, props.version));
+
+async function exportCoverage() {
+  exportingCoverage.value = true;
+  const figure = props.fig;
+  try {
+    const raster = await loadRasterPreview(figure, true);
+    coverageIndex.value = await downloadCoveragePng(figure, raster, figure.colorRange || globalRange.value || raster.defaultRange);
+  } catch (error) {
+    ElMessage.error(error.message);
+  } finally {
+    exportingCoverage.value = false;
+  }
+}
 
 function download() {
   const a = document.createElement('a');

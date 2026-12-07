@@ -15,6 +15,12 @@
         <el-button v-if="editableRange && !preview.categorical" @click="applyToDrawing">用于本图正式绘制</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存当前预览到结果文件夹</el-button>
         <el-button @click="download">下载当前预览</el-button>
+        <el-button v-if="preview.indoor" :loading="exportingCoverage" @click="exportCoverage()">下载当前色标的覆盖层 PNG</el-button>
+        <template v-if="preview.indoor">
+          <input ref="dasPicker" type="file" accept=".das" hidden @change="exportDasCoverage" />
+          <el-button :loading="exportingCoverage" @click="dasPicker.click()">选择 DAS 并下载匹配的 PNG</el-button>
+          <el-button v-if="coverageIndex" @click="downloadCoverageFile(coverageIndex)">下载 index.txt</el-button>
+        </template>
       </div>
       <el-slider v-if="!compact && !preview.geometryOnly && !preview.categorical" v-model="range" range :min="sliderMin" :max="sliderMax" :step="0.5"
         style="width: calc(100% - 32px); margin: 12px 16px 22px" @input="onSlider" />
@@ -41,7 +47,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { loadRasterPreview, saveRasterPreview } from '../api';
-import { createRasterPainter, drawPreview } from '../rasterRenderer';
+import { createRasterPainter, downloadCoverageFile, downloadCoveragePng, drawPreview, readDasBounds } from '../rasterRenderer';
 import { activeColorRange, saveColorRange } from '../colorRanges';
 const props = defineProps({ fig: { type: Object, required: true }, compact: Boolean, editableRange: Boolean });
 const emit = defineEmits(['draw-range']);
@@ -51,7 +57,6 @@ async function applyGlobal() {
   catch (e) { ElMessage.error(e.message); }
 }
 const drawingRange = computed(() => props.fig.colorRange || globalRange.value || preview.value?.defaultRange);
-watch(() => drawingRange.value?.join(','), () => { if (preview.value && drawingRange.value) setRange(drawingRange.value); });
 function applyToDrawing() {
   emit('draw-range', [...range.value]);
   ElMessage.success('点击「开始绘图」即可使用本图色标生成正式图片');
@@ -60,7 +65,11 @@ watch(() => [props.fig.coordMode, props.fig.xlim, props.fig.ylim, props.fig.coor
   resizeCanvas(); schedule();
 }, { deep: true, flush: 'post' });
 const preview = ref(null), canvas = ref(null), loading = ref(true), saving = ref(false), error = ref('');
+const exportingCoverage = ref(false);
+const coverageIndex = ref(null);
+const dasPicker = ref(null);
 const range = ref([0, 1]), lower = ref(0), upper = ref(1);
+watch(() => drawingRange.value?.join(','), () => { if (preview.value && drawingRange.value) setRange(drawingRange.value); });
 let painter = null, frame = null, disposed = false;
 const sliderMin = computed(() => Math.floor(Math.min(preview.value?.defaultRange?.[0] ?? 0, preview.value?.min ?? 0, range.value[0]) - 5));
 const sliderMax = computed(() => Math.ceil(Math.max(preview.value?.defaultRange?.[1] ?? 1, preview.value?.max ?? 1, range.value[1]) + 5));
@@ -107,6 +116,25 @@ async function save() {
     ElMessage.success({ message: `已保存: ${r.path}`, duration: 6000 });
   } catch (e) { ElMessage.error(e.message); }
   finally { saving.value = false; }
+}
+function exportDasCoverage(event) {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (file) exportCoverage(file);
+}
+async function exportCoverage(dasFile) {
+  exportingCoverage.value = true;
+  const limits = [...range.value];
+  const figure = props.fig;
+  try {
+    const dasBounds = dasFile ? readDasBounds(await dasFile.text(), figure.layer) : null;
+    const raster = await loadRasterPreview(figure, true);
+    coverageIndex.value = await downloadCoveragePng(figure, raster, limits, dasBounds);
+  } catch (error) {
+    ElMessage.error(error.message);
+  } finally {
+    exportingCoverage.value = false;
+  }
 }
 function download() {
   try { const a = document.createElement('a'); a.href = image(); a.download = fileName(); a.click(); ElMessage.info('已发起预览 PNG 下载，请查看浏览器下载记录'); }

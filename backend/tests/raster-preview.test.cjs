@@ -5,13 +5,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { rasterPreview } = require('../src/rasterPreview');
 
-function preview(bounds, samples = 4, indoor = true) {
+function preview(bounds, samples = 4, indoor = true, options) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'raster-extent-'));
   try {
     const file = path.join(root, 'RSRP_1.dem'), raw = Buffer.alloc(samples * 2);
-    for (let i = 0; i < samples; i++) raw.writeInt16LE(-10000 + i * 100, i * 2);
+    for (let i = 0; i < samples; i++) raw.writeInt16LE(-10000 + i, i * 2);
     fs.writeFileSync(file, raw);
-    return rasterPreview({ demFile: file, preddir: root, bounds, indoor, dataType: 'RSRP' });
+    return rasterPreview({ demFile: file, preddir: root, bounds, indoor, dataType: 'RSRP' }, options);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -30,4 +30,18 @@ test('non-scalar indoor center interpolation and outdoor extents preserve curren
     { left: -.5, right: 1.5, bottom: -.25, top: 1.25 });
   assert.deepEqual(preview({ left: 0, right: 2, bottom: 0, top: 2, res: 1 }, 4, false).extent,
     { left: -.5, right: 1.5, bottom: -.5, top: 1.5 });
+});
+
+test('coverage export reads the native indoor raster without overlays or preview sampling', () => {
+  const bounds = { left: 0, right: 1025, bottom: 0, top: 1, res: 1 };
+  const ordinary = preview(bounds, 2050);
+  assert.equal(ordinary.sampled, true);
+  const coverage = preview(bounds, 2050, true, { fullCoverage: true });
+  assert.deepEqual([coverage.width, coverage.height, coverage.sampled], [1025, 2, false]);
+  const data = Buffer.from(coverage.data, 'base64');
+  assert.equal(data.length, 4100);
+  assert.equal(data.readInt16LE(0), -10000);
+  assert.equal(data.readInt16LE(2048), -10000 + 1024);
+  assert.equal(coverage.overlays, undefined);
+  assert.throws(() => preview(bounds, 1025, false, { fullCoverage: true }), /仅支持室内/);
 });
