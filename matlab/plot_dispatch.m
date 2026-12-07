@@ -88,7 +88,16 @@ if isfield(fig, 'taskName') && ~isempty(fig.taskName)
     titleText = sprintf('%s · 任务 %s', titleText, char(fig.taskName));
 end
 
-if isfield(fig, 'indoor') && logical(fig.indoor)
+if strcmp(dataType, 'BUILDING')
+    figure('Color', 'w');
+    ax = axes;
+    walls = fig.walls;
+    if isempty(walls), error('楼宇文件没有墙线记录'); end
+    plot(ax, walls(:, [1 3])', walls(:, [2 4])', 'Color', [0.15 0.15 0.15], 'LineWidth', 0.8);
+    box(ax, 'on');
+    xlabel(ax, 'X (m)'); ylabel(ax, 'Y (m)');
+    title(ax, ['楼宇轮廓 · ' srcName ' · 任务 ' char(fig.taskName)], 'FontName', titleFont());
+elseif isfield(fig, 'indoor') && logical(fig.indoor)
     % ---- 室内:调用室内渲染器(局部坐标 + 墙线/建筑叠加),范围由后端给出 ----
     if ~exist('showrsrp_indoor', 'file')
         error('缺少室内绘图脚本 showrsrp_indoor.m');
@@ -127,6 +136,12 @@ end
 
 % ---- 坐标轴统一处理(室内/室外共用)----
 ax = gca;
+if isfield(fig, 'palette') && ~isempty(fig.palette)
+    colormap(ax, double(fig.palette) / 255);
+end
+if isfield(fig, 'colorRange') && numel(fig.colorRange) == 2
+    caxis(ax, fig.colorRange);
+end
 
 % 1) 统一坐标范围:同一批次的所有图使用同一范围,跨源对比时坐标轴严格一致
 if isfield(fig, 'xlim') && ~isempty(fig.xlim) && numel(fig.xlim) == 2

@@ -14,13 +14,7 @@
           </div>
           <div class="muted mono" style="margin-top: 3px">{{ source.path }}</div>
           <div v-if="source.resultsDir" class="muted mono" style="margin-top: 3px">结果图目录: {{ source.resultsDir }}</div>
-          <div v-if="source.indoor" class="muted" style="margin-top: 3px">
-            墙线/建筑:
-            <span v-if="source.wallsName" class="mono">{{ source.wallsName }} ✓ 将叠加绘制</span>
-            <span v-else style="color: #e6a23c">
-              未找到墙线文件(支持 walls.txt / *floor*.txt / out.txt,放在结果文件夹或其 pred 目录下)
-            </span>
-          </div>
+          <div v-if="source.indoor && !building" class="muted" style="margin-top: 3px">未识别到楼宇文件</div>
         </div>
         <div class="sec-head__ops">
           <el-button :icon="FolderOpened" :loading="openingFolder" :disabled="source.offline" @click="openFolder()">
@@ -29,14 +23,17 @@
           <el-button
             type="primary"
             :icon="MagicStick"
-            :loading="plotting"
-            :disabled="source.offline || !canPlot"
-            @click="startPlot"
+            :loading="plotting && !plottingAll"
+            :disabled="source.offline || plotting || !requests.length"
+            @click="startPlot(false)"
           >
-            {{ plotting ? '绘图进行中…' : '开始绘图' }}
+            开始绘图
           </el-button>
-          <el-button :icon="Download" :disabled="cachedCount === 0" @click="exportAll">
-            导出全部 ({{ cachedCount }})
+          <el-button :icon="MagicStick" :loading="plottingAll" :disabled="source.offline || plotting || !allRequests.length" @click="startPlot(true)">
+            绘制全部
+          </el-button>
+          <el-button :icon="Download" :loading="exporting" :disabled="source.offline || plotting || !allRequests.length" @click="exportAll">
+            导出任务图片
           </el-button>
         </div>
       </div>
@@ -52,51 +49,28 @@
     />
 
     <template v-else>
-      <!-- 数据类型 -->
-      <div class="row">
-        <div class="row__label">数据类型</div>
-        <div class="row__body">
-          <el-radio-group v-model="dataType" size="default">
-            <el-radio-button v-for="t in allTypes" :key="t.key" :value="t.key" :disabled="!t.known">
-              {{ t.label }}
-              <el-tooltip v-if="!t.known" content="暂无对应绘图脚本" placement="top">
-                <el-icon style="margin-left: 4px"><Warning /></el-icon>
-              </el-tooltip>
-            </el-radio-button>
-          </el-radio-group>
-          <span class="muted" style="margin-left: 12px">{{ currentTypeDesc }}</span>
-          <el-button link type="primary" :icon="FolderOpened" :loading="openingFolder" :disabled="source.offline" @click="openFolder(dataType)">
-            打开 {{ dataType }} 文件夹
-          </el-button>
+      <fieldset :disabled="plotting" class="plot-selection">
+        <div v-for="type in rasterTypes" :key="type.key" class="row">
+          <div class="row__label" :title="type.desc">{{ type.label }}</div>
+          <div class="row__body">
+            <el-checkbox-group v-model="selectedLayers[type.key]" :disabled="plotting">
+              <el-checkbox-button v-for="layer in type.layers" :key="layer.key" :value="layer.key">
+                {{ layer.label }}
+              </el-checkbox-button>
+            </el-checkbox-group>
+            <el-button link size="small" :disabled="plotting" @click="selectAllLayers(type)">全选</el-button>
+            <el-button link size="small" :disabled="plotting" @click="selectedLayers[type.key] = []">清空</el-button>
+          </div>
         </div>
-      </div>
-
-      <!-- 高度层(室内为楼层)-->
-      <div class="row">
-        <div class="row__label">
-          {{ source.indoor ? '楼层' : '高度层' }}
-          <el-tooltip
-            placement="right"
-            :content="source.indoor
-              ? '室内数据文件位于 当前任务目录下,文件名的数字后缀为楼层(如 RSRP_1.dem → 1 层)'
-              : '地面数据位于当前任务根目录,其余为对应高度层文件夹'"
-          >
-            <el-icon style="margin-left: 3px; vertical-align: -2px"><QuestionFilled /></el-icon>
-          </el-tooltip>
+        <div v-if="building" class="row">
+          <div class="row__label">楼宇文件</div>
+          <div class="row__body">
+            <el-checkbox v-model="includeBuilding" :disabled="plotting">绘制楼宇轮廓</el-checkbox>
+            <span class="muted mono">{{ building.file }}</span>
+            <el-button link type="primary" :href="buildingFileUrl" tag="a" :icon="Download">下载 TXT</el-button>
+          </div>
         </div>
-        <div class="row__body">
-          <el-checkbox-group v-model="selectedLayers">
-            <el-checkbox-button v-for="l in currentLayers" :key="l.key" :value="l.key">
-              {{ l.label }}
-            </el-checkbox-button>
-          </el-checkbox-group>
-          <el-button link size="small" style="margin-left: 10px" @click="selectAllLayers">全选</el-button>
-          <el-button link size="small" @click="selectedLayers = []">清空</el-button>
-          <span class="muted" style="margin-left: 8px">
-            已选 {{ selectedLayers.length }} / {{ currentLayers.length }} 层
-          </span>
-        </div>
-      </div>
+      </fieldset>
 
       <!-- 进度 -->
       <JobStatus :job="currentJob" @update="currentJob = $event" @retry="resumeJob" />
@@ -125,27 +99,25 @@
 
       <!-- 图片网格 -->
       <div v-if="figures.length" class="figure-grid">
-        <FigureCard v-for="f in figures" :key="f.key" :fig="f" :version="version" />
+        <FigureCard v-for="f in figures" :key="f.key" :fig="f" :version="version" :editable-range="!plotting" @draw-range="setDrawRange(f, $event)" />
       </div>
       <el-empty
         v-else
         :image-size="90"
-        :description="selectedLayers.length ? '点击「开始绘图」生成图片' : '请先选择高度层'"
+        :description="requests.length ? '点击「开始绘图」生成图片' : '请选择要绘制的项目，或点击「绘制全部」'"
       />
     </template>
   </el-card>
 </template>
 
 <script setup>
-import { computed, onMounted, onActivated, onUnmounted, ref, watch } from 'vue';
+import { computed, onActivated, onUnmounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   Folder,
   FolderOpened,
   MagicStick,
   Download,
-  Warning,
-  QuestionFilled,
   Loading,
 } from '@element-plus/icons-vue';
 import * as api from '../api';
@@ -153,6 +125,7 @@ import FigureCard from './FigureCard.vue';
 import { ensurePlotReady } from '../desktopState';
 import JobStatus from './JobStatus.vue';
 import { terminalJobStates } from '../jobModel.mjs';
+import { activeColorRange } from '../colorRanges';
 
 const props = defineProps({
   source: { type: Object, required: true },
@@ -170,11 +143,17 @@ const allTypes = computed(() => {
 });
 const knownTypes = computed(() => allTypes.value.filter((t) => t.known));
 
-const dataType = ref('');
-const selectedLayers = ref([]);
+const rasterTypes = computed(() => knownTypes.value.filter(type => type.key !== 'BUILDING'));
+const building = computed(() => props.source.types?.BUILDING);
+const buildingFileUrl = computed(() => api.buildingFileUrl(props.source.id, props.source.taskId));
+const selectedLayers = ref({});
+const includeBuilding = ref(true);
+const drawingRanges = ref({});
 const figures = ref([]);
 const version = ref(0);
 const plotting = ref(false);
+const plottingAll = ref(false);
+const exporting = ref(false);
 const openingFolder = ref(false);
 const justFinished = ref(false);
 const jobError = ref('');
@@ -188,11 +167,20 @@ let cacheRequest = 0;
 let retryBase = [];
 function mergeRetry(figures) { const byKey = new Map(figures.map(f => [f.key, f])); return [...retryBase.map(f => byKey.get(f.key) || f), ...figures.filter(f => !retryBase.some(old => old.key === f.key))]; }
 
-const currentType = computed(() => allTypes.value.find((t) => t.key === dataType.value) || null);
-const currentLayers = computed(() => (currentType.value ? currentType.value.layers : []));
-const currentTypeDesc = computed(() => (currentType.value ? currentType.value.desc : ''));
-const canPlot = computed(() => !!dataType.value && selectedLayers.value.length > 0);
-const cachedCount = computed(() => figures.value.filter((f) => ['cached', 'done'].includes(f.status)).length);
+const allRequests = computed(() => knownTypes.value.map(type => ({
+  sourceId: props.source.id,
+  taskId: props.source.taskId,
+  dataType: type.key,
+  layers: type.layers.map(layer => layer.key),
+  colorRanges: drawingRanges.value[type.key],
+})).filter(entry => entry.layers.length));
+const requests = computed(() => allRequests.value.map(entry => ({
+  ...entry,
+  layers: entry.dataType === 'BUILDING'
+    ? (includeBuilding.value ? entry.layers : [])
+    : selectedLayers.value[entry.dataType] || [],
+})).filter(entry => entry.layers.length));
+const activeRanges = computed(() => rasterTypes.value.map(type => activeColorRange(type.key)));
 const percent = computed(() => {
   const { done, total } = progress.value;
   if (!total) return justFinished.value ? 100 : 0;
@@ -221,30 +209,30 @@ async function openFolder(type = '') {
   }
 }
 
-function selectAllLayers() {
-  selectedLayers.value = currentLayers.value.map((l) => l.key);
+function selectAllLayers(type) {
+  selectedLayers.value[type.key] = type.layers.map(layer => layer.key);
 }
 
-function resetForType() {
-  const first = knownTypes.value[0];
-  dataType.value = first ? first.key : '';
-  selectAllLayers();
+function setDrawRange(figure, range) {
+  const ranges = { ...drawingRanges.value[figure.dataType] };
+  if (range) ranges[figure.layer] = range;
+  else delete ranges[figure.layer];
+  drawingRanges.value = { ...drawingRanges.value, [figure.dataType]: ranges };
 }
 
-// 切换类型/高度层时,只查询已生成图片用于展示(dryRun,不启动 MATLAB)
+// 查询当前勾选项的已生成图片。
 async function loadCached() {
   if (plotting.value) return;
   const request = ++cacheRequest;
-  figures.value = [];
-  if (!canPlot.value || props.source.offline) {
+  if (!requests.value.length || props.source.offline) {
     figures.value = [];
     return;
   }
   try {
     const r = await api.plot(
-      [{ sourceId: props.source.id, taskId: props.source.taskId, dataType: dataType.value, layers: selectedLayers.value }],
+      requests.value,
       true,
-      { coordMode: props.coordMode }
+      { coordMode: props.coordMode, independentTypes: true }
     );
     if (request === cacheRequest && !plotting.value) figures.value = r.figures;
   } catch (e) {
@@ -252,25 +240,31 @@ async function loadCached() {
   }
 }
 
-async function startPlot() {
-  if (!ensurePlotReady()) return;
+async function startPlot(all) {
+  const batch = all ? allRequests.value : requests.value;
+  if (plotting.value || !batch.length || !ensurePlotReady()) return;
+  plotting.value = true;
+  plottingAll.value = all;
+  if (all) {
+    for (const type of rasterTypes.value) selectAllLayers(type);
+    includeBuilding.value = true;
+  }
   currentJob.value = null;
   retryBase = [];
   jobError.value = '';
   justFinished.value = false;
-  plotting.value = true;
   cacheRequest++;
   startedAt.value = Date.now();
   elapsed.value = 0;
-  progress.value = { done: 0, total: selectedLayers.value.length, status: 'running' };
+  progress.value = { done: 0, total: batch.reduce((total, entry) => total + entry.layers.length, 0), status: 'running' };
   elapsedTimer = setInterval(() => {
     elapsed.value = Math.round((Date.now() - startedAt.value) / 1000);
   }, 1000);
   try {
     const r = await api.plot(
-      [{ sourceId: props.source.id, taskId: props.source.taskId, dataType: dataType.value, layers: selectedLayers.value }],
+      batch,
       false,
-      { coordMode: props.coordMode }
+      { coordMode: props.coordMode, independentTypes: true }
     );
     figures.value = r.figures;
     if (!r.jobId) {
@@ -284,6 +278,8 @@ async function startPlot() {
     jobError.value = e.message;
     plotting.value = false;
     clearTimers();
+  } finally {
+    plottingAll.value = false;
   }
 }
 
@@ -352,19 +348,22 @@ function clearTimers() {
 }
 
 async function exportAll() {
+  exporting.value = true;
   try {
     const r = await api.exportZip(
-      [{ sourceId: props.source.id, taskId: props.source.taskId, dataType: dataType.value, layers: selectedLayers.value }],
-      { coordMode: props.coordMode }
+      allRequests.value,
+      { coordMode: props.coordMode, independentTypes: true }
     );
     if (r.count < r.requested) {
-      ElMessage.warning(`已准备 ${r.count} 张，等待保存确认（还有 ${r.requested - r.count} 张未绘图）`);
+      ElMessage.warning(`已准备 ${r.count} 张，等待保存确认（${r.requested - r.count} 张暂无可导出的结果）`);
     } else {
       ElMessage.info(`已准备 ${r.count} 张图片，请选择 ZIP 保存位置`);
     }
     triggerDownload(r.url);
   } catch (e) {
-    ElMessageBox.alert(e.message, '导出失败', { type: 'error' });
+    ElMessageBox.alert(e.message, '导出任务图片', { type: 'info' });
+  } finally {
+    exporting.value = false;
   }
 }
 
@@ -376,18 +375,8 @@ function triggerDownload(url) {
   document.body.removeChild(a);
 }
 
-watch(dataType, async () => {
-  selectAllLayers();
-  await loadCached();
-});
-watch(selectedLayers, loadCached, { deep: true });
-// 坐标显示方式变化后,重新查询该口径下已生成的图(未生成的会显示为待绘图)
-watch(() => props.coordMode, loadCached);
-
-onMounted(async () => {
-  resetForType();
-  await loadCached();
-});
+for (const type of rasterTypes.value) selectAllLayers(type);
+watch([requests, activeRanges, () => props.coordMode], loadCached, { deep: true, immediate: true });
 onActivated(loadCached);
 onUnmounted(() => {
   cacheRequest++;
@@ -422,6 +411,8 @@ onUnmounted(() => {
   gap: 8px;
 }
 .sec-head__ops .el-button + .el-button { margin-left: 0; }
+
+.plot-selection { padding: 0; margin: 0; border: 0; min-width: 0; }
 
 .row {
   display: flex;

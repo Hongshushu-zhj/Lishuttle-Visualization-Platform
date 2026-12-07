@@ -1,11 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULT_RANGES = { RSRP: [-120, -40], SCR: [-30, 15], ECHORP: [-180, -110], DLRSSINR: [-10, 30] };
+const { defaultColorRange, paletteFor } = require('./plotColors');
 
 const { gridSize, rasterRules } = require('./rasterData');
 
-function wallSegments(file) {
+function wallSegments(file, requireHeader = false) {
   if (!file || !fs.existsSync(file)) return [];
   const rows = fs.readFileSync(file, 'utf8').split(/\r?\n/)
     .map((line) => line.replace(/%.*$/, '').trim()).filter(Boolean)
@@ -13,12 +13,17 @@ function wallSegments(file) {
   if (!rows.length) return [];
   if (rows[0].length === 2 && rows[0].every(Number.isFinite) && Number.isInteger(rows[0][1]) && rows[0][1] >= 0) {
     const count = rows[0][1];
-    if (rows.length < count + 1) throw new Error('墙线文件记录不足');
+    if (rows.length < count + 1) {
+      if (requireHeader) return [];
+      throw new Error('墙线文件记录不足');
+    }
+    if (requireHeader && rows.slice(1, count + 1).some(row => row.length !== 5 || !row.every(Number.isFinite))) return [];
     return rows.slice(1, count + 1).map((row) => {
       if (row.length !== 5 || !row.every(Number.isFinite)) throw new Error('墙线记录格式错误');
       return row.slice(1);
     });
   }
+  if (requireHeader) return [];
   return rows.map((row) => {
     if (row.length !== 4 || !row.every(Number.isFinite)) throw new Error('墙线记录格式错误');
     return row;
@@ -55,27 +60,32 @@ function overlays(figure) {
   return { walls: [], buildings, cells };
 }
 
-function rasterPreview(figure) {
+function rasterPreview(figure, { fullCoverage = false } = {}) {
+  if (fullCoverage && (!figure.indoor || figure.dataType === 'BUILDING')) {
+    throw new Error('覆盖层导出仅支持室内栅格数据');
+  }
+  if (figure.dataType === 'BUILDING') {
+    return { geometryOnly: true, bounds: figure.bounds, overlays: overlays(figure) };
+  }
   const raw = fs.readFileSync(figure.demFile);
   if (raw.length % 2) throw new Error('DEM 文件长度不是 int16 的整数倍');
   const original = gridSize(figure.bounds, raw.length / 2, figure.indoor);
   // 大图预览按最近邻采样,不会对功率值或小区编号做平均。
-  const stride = Math.max(1, Math.ceil(Math.max(original.width, original.height) / 1024));
+  const stride = fullCoverage ? 1 : Math.max(1, Math.ceil(Math.max(original.width, original.height) / 1024));
   const width = Math.ceil(original.width / stride), height = Math.ceil(original.height / stride);
-  const data = Buffer.alloc(width * height * 2);
+  const data = stride === 1 ? raw : Buffer.alloc(width * height * 2);
   let min = Infinity, max = -Infinity, validCount = 0;
   const { divisor, zeroIsInvalid } = rasterRules(figure.dataType, figure.indoor);
   for (let i = 0; i < raw.length; i += 2) {
     const value = raw.readInt16LE(i);
     if (value !== -32768 && !(zeroIsInvalid && value === 0)) { min = Math.min(min, value / divisor); max = Math.max(max, value / divisor); validCount++; }
   }
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+  if (stride > 1) for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const sourceX = Math.min(original.width - 1, Math.floor((x + 0.5) * original.width / width));
     const sourceY = Math.min(original.height - 1, Math.floor((y + 0.5) * original.height / height));
     data.writeInt16LE(raw.readInt16LE((sourceY * original.width + sourceX) * 2), (y * width + x) * 2);
   }
-  let defaultRange = DEFAULT_RANGES[figure.dataType] || (validCount ? [min, max] : [0, 1]);
-  if (figure.indoor && figure.dataType === 'RSRP') defaultRange = [-110, -40];
+  let defaultRange = defaultColorRange(figure.dataType, figure.indoor) || (validCount ? [min, max] : [0, 1]);
   if (defaultRange[0] === defaultRange[1]) defaultRange = [defaultRange[0] - 0.5, defaultRange[1] + 0.5];
   const { left, bottom, res } = figure.bounds;
   // MATLAB imagesc 使用像素中心坐标,最外围扩展半个栅格,之后裁剪到坐标轴。
@@ -96,7 +106,8 @@ function rasterPreview(figure) {
     invalid: -32768, zeroIsInvalid, bounds: figure.bounds, extent: { left: x[0], right: x[1], bottom: y[0], top: y[1] },
     defaultRange, min: validCount ? min : null, max: validCount ? max : null, validCount,
     categorical: figure.dataType === 'BESTSERVER', unit: divisor === 1 ? '小区编号' : ['SCR', 'DLRSSINR'].includes(figure.dataType) ? 'dB' : 'dBm',
-    overlays: overlays(figure),
+    indoor: !!figure.indoor, palette: paletteFor(figure.dataType),
+    ...(fullCoverage ? {} : { overlays: overlays(figure) }),
   };
 }
 

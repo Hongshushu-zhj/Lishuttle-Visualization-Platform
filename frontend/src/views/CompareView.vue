@@ -215,6 +215,7 @@ import { ensurePlotReady } from '../desktopState';
 import JobStatus from '../components/JobStatus.vue';
 import { terminalJobStates } from '../jobModel.mjs';
 import { addSource, knownTypes, taskSources } from '../store';
+import { activeColorRange } from '../colorRanges';
 import FigureCard from '../components/FigureCard.vue';
 import FolderPicker from '../components/FolderPicker.vue';
 import CoordModeSelect from '../components/CoordModeSelect.vue';
@@ -248,7 +249,7 @@ const selectedSources = computed(() =>
 // 所有选中源都支持的可绘图类型(交集)
 const commonTypes = computed(() => {
   if (selectedSources.value.length === 0) return [];
-  const first = knownTypes(selectedSources.value[0]).map((t) => t.key);
+  const first = knownTypes(selectedSources.value[0]).map((t) => t.key).filter(key => key !== 'BUILDING');
   return first
     .filter((k) => selectedSources.value.every((s) => knownTypes(s).some((t) => t.key === k)))
     .map((k) => {
@@ -499,6 +500,7 @@ watch(dataType, () => {
 watch([selectedLayers, includePartial], () => refreshGrid(), { deep: true });
 // 坐标显示方式变化:重新查询该口径下的已生成图
 watch(coordMode, () => refreshGrid());
+watch(() => activeColorRange(dataType.value), () => { if (!plotting.value) refreshGrid(); });
 </script>
 
 <style scoped>

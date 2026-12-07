@@ -1,6 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { GROUND_LAYER } = require('./plotTypes');
+const { paletteFor } = require('./plotColors');
+const { wallSegments } = require('./rasterPreview');
 const { createProcessSupervisor } = require('./processSupervisor');
 const { matlabString } = require('./matlabEnvironment');
 const crypto = require('node:crypto');
@@ -26,7 +28,9 @@ function createMatlabRunner({ config, JOBS_DIR, MATLAB_DIR, supervisor, cache })
       layer: f.layer === GROUND_LAYER ? '' : f.layer, layerLabel: f.layerLabel || '', outFile: f.temporary,
       indoor: !!f.indoor, demFile: f.demFile, wallFile: f.wallsFile || '', bounds: f.bounds || null,
       xlim: f.xlim || null, ylim: f.ylim || null, coordMode: f.coordMode || 'abs',
-      coordBounds: f.coordBounds || null, renderPolicy: f.renderPolicy || null }));
+      coordBounds: f.coordBounds || null, renderPolicy: f.renderPolicy || null,
+      colorRange: f.colorRange || null, palette: f.dataType === 'BUILDING' ? null : paletteFor(f.dataType),
+      walls: f.dataType === 'BUILDING' ? wallSegments(f.wallsFile) : null }));
     fs.writeFileSync(jobFile, JSON.stringify({ figures: taskFigures }));
     const code = `fprintf('ANTENNA_MATLAB_VERSION %s\\n',version); addpath('${matlabString(MATLAB_DIR)}'); plot_dispatch('${matlabString(jobFile)}');`;
     let buffer = '', sawDone = false, protocolError;

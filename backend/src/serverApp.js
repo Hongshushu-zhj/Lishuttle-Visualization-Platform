@@ -68,7 +68,7 @@ function createServer({ paths, settingsStore, sessionSecret, sessionCookieName, 
   const cleanup = () => jobs.hasActive() ? { removed:0, skippedActive:true } : require('./diagnostics').cleanupManaged({ paths, activeFiles:exporter.activeFiles });
   app.post('/api/maintenance/cleanup', (req,res,next) => { try { res.json(cleanup()); } catch(error) { next(error); } });
   app.use('/api', createDesktopRoutes({ settingsStore, environment, paths, sourcesStore, jobs }));
-  app.use('/api', createRoutes({ ...runtime, sourcesStore, jobQueue: jobs, cache, exporter, ...analysis, ...folders }));
+  app.use('/api', createRoutes({ ...runtime, sourcesStore, jobQueue: jobs, cache, exporter, ...analysis, ...folders, settingsStore }));
   app.use(express.static(paths.frontendDir));
   app.get('*', (req, res) => {
     if (req.path.startsWith('/api')) return res.status(404).json({ error: '接口不存在' });

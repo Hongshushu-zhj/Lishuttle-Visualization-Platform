@@ -40,6 +40,8 @@ export const refreshSource = (id) => req(`/sources/${id}/refresh`, { method: 'PO
 export const openResultsFolder = (id, dataType = '', taskId) =>
   req(`/sources/${id}/open-results`, { method: 'POST', body: JSON.stringify({ dataType, taskId }) });
 
+export const buildingFileUrl = (id, taskId) => `/api/sources/${encodeURIComponent(id)}/building-file?taskId=${encodeURIComponent(taskId)}`;
+
 export const listDrives = () => req('/fs/drives');
 export const listDir = (path) => req(`/fs/list?path=${encodeURIComponent(path)}`);
 
@@ -54,8 +56,8 @@ export const openJobResults = (id, key) => req(`/jobs/${encodeURIComponent(id)}/
 export const cancelJob = id => req(`/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
 export const retryJob = id => req(`/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
 export const analyzeResults = (request) => req('/analysis', { method: 'POST', body: JSON.stringify(request) });
-export const loadRasterPreview = (fig) => req('/preview', { method: 'POST', body: JSON.stringify({
-  sourceId: fig.sourceId, taskId: fig.taskId, dataType: fig.dataType, layer: fig.layer,
+export const loadRasterPreview = (fig, fullCoverage = false) => req('/preview', { method: 'POST', body: JSON.stringify({
+  sourceId: fig.sourceId, taskId: fig.taskId, dataType: fig.dataType, layer: fig.layer, fullCoverage,
 }) });
 export const saveRasterPreview = (fig, options) => req('/preview/save', { method: 'POST', body: JSON.stringify({
   sourceId: fig.sourceId, taskId: fig.taskId, dataType: fig.dataType, layer: fig.layer, ...options,
